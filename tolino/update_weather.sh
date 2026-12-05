@@ -91,9 +91,17 @@ img { width: 100%; height: 100%; object-fit: contain; display: block; }
 EOF
         chmod 644 "$HTML_VIEW"
 
+        am force-stop de.telekom.epub >/dev/null 2>&1
         am force-stop com.android.htmlviewer >/dev/null 2>&1
-        am start -n com.android.htmlviewer/.HTMLViewerActivity -d "file://${HTML_VIEW}" >/dev/null 2>&1
+        am start --activity-new-task --activity-clear-top -n com.android.htmlviewer/.HTMLViewerActivity -d "file://${HTML_VIEW}" >/dev/null 2>&1
         sleep 2
+
+        # Frontbeleuchtung nach Launcher-Stopp erneut sicher auf 0 setzen
+        settings put system screen_brightness_mode 0 2>/dev/null
+        settings put system screen_brightness 0 2>/dev/null
+        for bl in /sys/class/backlight/*/brightness; do
+            [ -w "$bl" ] && echo 0 > "$bl" 2>/dev/null
+        done
 
         # Full-Refresh über i.MX6 EPDC Framebuffer (GC16 Waveform) gegen Ghosting
         if [ -w /sys/class/graphics/fb0/waveform_mode_gc16 ] && [ -w /sys/class/graphics/fb0/update ]; then
