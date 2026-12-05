@@ -27,6 +27,14 @@ fi
 
 log "=== Starte Wetter-Update ==="
 
+# 0. Dauerbetrieb: Frontbeleuchtung aus & Display-Timeout auf Maximum (kein Screensaver)
+settings put system screen_brightness_mode 0 2>/dev/null
+settings put system screen_brightness 0 2>/dev/null
+for bl in /sys/class/backlight/*/brightness; do
+    [ -w "$bl" ] && echo 0 > "$bl" 2>/dev/null
+done
+settings put system screen_off_timeout 2147483647 2>/dev/null
+
 # 1. WLAN einschalten und auf Verbindung warten (mit Timeout)
 svc wifi enable
 CONNECTED=0
