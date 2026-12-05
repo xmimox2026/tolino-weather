@@ -1,39 +1,74 @@
 #!/system/bin/sh
-# Tolino Vision 3 HD (Android 4.4.2, ntx_6sl) E-Ink Weather Updater
+# Tolino Vision 3 HD (Firmware 15.2.0, Android 4.4.2, ntx_6sl)
+# Native Standby-Bild Wetter-Updater (ohne HTMLViewerActivity).
 # Erfordert Root-Rechte (über gerootetes boot.img).
 
 # --- Konfiguration ---
 WEATHER_HOST="xmimox2026.github.io"
-WEATHER_URL="https://xmimox2026.github.io/tolino-weather/weather.png"
+WEATHER_URL="https://xmimox2026.github.io/tolino-weather/weather.jpg"
 WORK_DIR="/data/local/weather"
 CURL_BIN="$WORK_DIR/curl"
 CA_BUNDLE="$WORK_DIR/cacert.pem"
-IMG_OUT="$WORK_DIR/weather.png"
-IMG_TMP="$WORK_DIR/weather.png.tmp"
-HTML_VIEW="$WORK_DIR/view.html"
+IMG_OUT="$WORK_DIR/weather.jpg"
+IMG_TMP="$WORK_DIR/weather.jpg.tmp"
 LOG_FILE="$WORK_DIR/weather.log"
+EPUB_FILES="/data/data/de.telekom.epub/files"
 
 WIFI_TIMEOUT_SEC=30
-SLEEP_INTERVAL_SEC=3600
+WAKELOCK_NAME="tolino_weather"
 
 log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "$LOG_FILE"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [update] $1" >> "$LOG_FILE"
 }
+
+set_frontlight_off() {
+    settings put system screen_brightness_mode 0 2>/dev/null
+    settings put system screen_brightness 0 2>/dev/null
+    for bl in /sys/class/backlight/*/brightness; do
+        [ -w "$bl" ] && echo 0 > "$bl" 2>/dev/null
+    done
+}
+
+atomic_install() {
+    src="$1"
+    dst="$2"
+    dir="${dst%/*}"
+    tmp="${dir}/.suspend_weather.tmp"
+
+    if [ ! -d "$dir" ]; then
+        return 1
+    fi
+
+    if busybox cp "$src" "$tmp" 2>/dev/null; then
+        chmod 644 "$tmp" 2>/dev/null
+        if busybox mv -f "$tmp" "$dst" 2>/dev/null; then
+            chmod 644 "$dst" 2>/dev/null
+            return 0
+        fi
+    fi
+
+    rm -f "$tmp" 2>/dev/null
+    return 1
+}
+
+release_wakelock() {
+    if [ -w /sys/power/wake_unlock ]; then
+        echo "$WAKELOCK_NAME" > /sys/power/wake_unlock 2>/dev/null
+    fi
+}
+
+trap 'release_wakelock' EXIT INT TERM
 
 # Wakelock setzen, damit das Gerät während des Updates nicht einschläft
 if [ -w /sys/power/wake_lock ]; then
-    echo "tolino_weather" > /sys/power/wake_lock 2>/dev/null
+    echo "$WAKELOCK_NAME" > /sys/power/wake_lock 2>/dev/null
 fi
 
 log "=== Starte Wetter-Update ==="
 
-# 0. Dauerbetrieb: Frontbeleuchtung aus & Display-Timeout auf Maximum (kein Screensaver)
-settings put system screen_brightness_mode 0 2>/dev/null
-settings put system screen_brightness 0 2>/dev/null
-for bl in /sys/class/backlight/*/brightness; do
-    [ -w "$bl" ] && echo 0 > "$bl" 2>/dev/null
-done
-settings put system screen_off_timeout 2147483647 2>/dev/null
+# 0. Display-Timeout auf 15s zurücksetzen & Frontbeleuchtung aus
+settings put system screen_off_timeout 15000 2>/dev/null
+set_frontlight_off
 
 # 1. WLAN einschalten und auf Verbindung warten (mit Timeout)
 svc wifi enable
@@ -50,10 +85,11 @@ while [ "$i" -lt "$WIFI_TIMEOUT_SEC" ]; do
     i=$((i + 1))
 done
 
+UPDATED=0
 if [ "$CONNECTED" -eq 0 ]; then
     log "FEHLER: Keine WLAN-/DNS-Verbindung nach ${WIFI_TIMEOUT_SEC}s."
 else
-    # 2. weather.png per statischem ARMv7-curl herunterladen (mit --resolve wegen fehlender /etc/resolv.conf)
+    # 2. weather.jpg per statischem ARMv7-curl herunterladen (mit --resolve wegen fehlender /etc/resolv.conf)
     if [ -f "$CA_BUNDLE" ]; then
         "$CURL_BIN" --resolve "${WEATHER_HOST}:443:${HOST_IP}" -fsSL --connect-timeout 15 --max-time 30 \
             --cacert "$CA_BUNDLE" "$WEATHER_URL" -o "$IMG_TMP"
@@ -70,47 +106,37 @@ else
     fi
 
     if [ -s "$IMG_TMP" ]; then
-        mv "$IMG_TMP" "$IMG_OUT"
+        busybox mv -f "$IMG_TMP" "$IMG_OUT"
         chmod 644 "$IMG_OUT"
-        log "OK: weather.png aktualisiert ($HOST_IP)."
+        UPDATED=1
+        log "OK: weather.jpg aktualisiert ($HOST_IP)."
 
-        # 3. Vollbild-HTML-Ansicht erzeugen & im Android HTMLViewer anzeigen
-        cat << 'EOF' > "$HTML_VIEW"
-<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<style>
-html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #fff; overflow: hidden; }
-img { width: 100%; height: 100%; object-fit: contain; display: block; }
-</style>
-</head>
-<body><img src="file:///data/local/weather/weather.png"></body>
-</html>
-EOF
-        chmod 644 "$HTML_VIEW"
-
-        am force-stop de.telekom.epub >/dev/null 2>&1
-        am force-stop com.android.htmlviewer >/dev/null 2>&1
-        am start --activity-new-task --activity-clear-top -n com.android.htmlviewer/.HTMLViewerActivity -d "file://${HTML_VIEW}" >/dev/null 2>&1
-        sleep 2
-
-        # Frontbeleuchtung nach Launcher-Stopp erneut sicher auf 0 setzen
-        settings put system screen_brightness_mode 0 2>/dev/null
-        settings put system screen_brightness 0 2>/dev/null
-        for bl in /sys/class/backlight/*/brightness; do
-            [ -w "$bl" ] && echo 0 > "$bl" 2>/dev/null
-        done
-
-        # Full-Refresh über i.MX6 EPDC Framebuffer (GC16 Waveform) gegen Ghosting
-        if [ -w /sys/class/graphics/fb0/waveform_mode_gc16 ] && [ -w /sys/class/graphics/fb0/update ]; then
-            echo 1 > /sys/class/graphics/fb0/update 2>/dev/null
-        elif [ -w /sys/class/graphics/fb0/blank ]; then
-            echo 1 > /sys/class/graphics/fb0/blank 2>/dev/null
-            sleep 1
-            echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null
+        # 3. Atomar in die nativen Standby-Ziele installieren
+        if grep -qE ' (/mnt/media_rw/sdcard1|/storage/sdcard1|/sdcard) ' /proc/mounts; then
+            if atomic_install "$IMG_OUT" "/sdcard/suspend.jpg"; then
+                log "OK: /sdcard/suspend.jpg aktualisiert."
+            else
+                log "WARNUNG: /sdcard/suspend.jpg konnte nicht geschrieben werden."
+            fi
+        else
+            log "HINWEIS: /sdcard nicht gemountet (USB aktiv?), /sdcard/suspend.jpg übersprungen."
         fi
+
+        INSTALL_OK=0
+        INSTALL_FAIL=0
+        for target in \
+            "$EPUB_FILES/suspend.jpg" \
+            "$EPUB_FILES/suspend_charging.jpg" \
+            "$EPUB_FILES/suspend_batteryfull.jpg"
+        do
+            if atomic_install "$IMG_OUT" "$target"; then
+                INSTALL_OK=$((INSTALL_OK + 1))
+            else
+                INSTALL_FAIL=$((INSTALL_FAIL + 1))
+                log "FEHLER: Konnte $target nicht schreiben."
+            fi
+        done
+        log "Standby-Ziele in $EPUB_FILES: ${INSTALL_OK} OK, ${INSTALL_FAIL} Fehler."
     else
         rm -f "$IMG_TMP"
         log "FEHLER: Download fehlgeschlagen oder leere Datei."
@@ -121,20 +147,32 @@ fi
 svc wifi disable
 log "WLAN deaktiviert."
 
-# 5. Nächsten Hardware-Wakeup in 60 Minuten planen (RTC)
-if [ -w /sys/class/rtc/rtc0/wakealarm ] && [ -r /sys/class/rtc/rtc0/since_epoch ]; then
-    NOW_EPOCH=$(cat /sys/class/rtc/rtc0/since_epoch)
-    NEXT_EPOCH=$((NOW_EPOCH + SLEEP_INTERVAL_SEC))
-    echo 0 > /sys/class/rtc/rtc0/wakealarm
-    echo "$NEXT_EPOCH" > /sys/class/rtc/rtc0/wakealarm
-    log "RTC Wakealarm gesetzt auf Epoch $NEXT_EPOCH (+${SLEEP_INTERVAL_SEC}s)."
-else
-    log "HINWEIS: /sys/class/rtc/rtc0/wakealarm nicht beschreibbar (Root prüfen)."
+# 5. Standby-Refresh auslösen (kurz wecken + schlafenlegen, damit suspend.jpg auf E-Ink erscheint)
+if [ "$UPDATED" -eq 1 ]; then
+    if dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'; then
+        log "Standby-Refresh: Gerät bereits wach, lege schlafen..."
+        set_frontlight_off
+    else
+        log "Standby-Refresh: Wecke Gerät kurz auf..."
+        input keyevent 26
+        w=0
+        while [ "$w" -lt 5 ]; do
+            sleep 1
+            set_frontlight_off
+            if dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'; then
+                break
+            fi
+            w=$((w + 1))
+        done
+    fi
+
+    input keyevent 26
+    sleep 3
+    set_frontlight_off
+    log "Standby-Refresh ausgelöst."
 fi
 
 log "=== Fertig ==="
 
-# Wakelock wieder freigeben, damit der Tolino in den Deep-Sleep gehen kann
-if [ -w /sys/power/wake_unlock ]; then
-    echo "tolino_weather" > /sys/power/wake_unlock 2>/dev/null
-fi
+# Wakelock explizit freigeben (zusätzlich zum EXIT-Trap)
+release_wakelock
