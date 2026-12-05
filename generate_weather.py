@@ -25,6 +25,7 @@ LOCATION_NAME = "Blankenfelde-Mahlow"
 
 BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_PATH = BASE_DIR / "weather.png"
+OUTPUT_JPG_PATH = BASE_DIR / "weather.jpg"
 
 WEEKDAYS_DE = [
     "Montag",
@@ -500,12 +501,19 @@ def render_dashboard(data: dict, out_path: Path) -> None:
         draw.text((WIDTH - MARGIN_X - mmw, row_y + 30), mm_str, fill=0, font=f_day_temp)
 
     img.save(out_path, format="PNG", optimize=True)
+    img.convert("RGB").save(
+        OUTPUT_JPG_PATH,
+        format="JPEG",
+        quality=95,
+        progressive=False,
+        subsampling=0,
+    )
 
 
 def main() -> None:
     data = fetch_weather()
     render_dashboard(data, OUTPUT_PATH)
-    print(f"Generated {OUTPUT_PATH} ({WIDTH}x{HEIGHT})")
+    print(f"Generated {OUTPUT_PATH} and {OUTPUT_JPG_PATH} ({WIDTH}x{HEIGHT})")
 
 
 if __name__ == "__main__":

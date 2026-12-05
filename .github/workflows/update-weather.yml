@@ -36,13 +36,13 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Generate weather.png
+      - name: Generate weather.png and weather.jpg
         run: python generate_weather.py
 
       - name: Prepare Pages artifact
         run: |
           mkdir -p _site
-          cp weather.png index.html _site/
+          cp weather.png weather.jpg index.html _site/
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
